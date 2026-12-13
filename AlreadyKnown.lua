@@ -460,6 +460,8 @@ local _G = _G
 ----------------------------------------------------------------------------]]--
 	local function _hookMerchant() -- Most of this found from FrameXML/MerchantFrame.lua
 		-- https://www.townlong-yak.com/framexml/9.0.2/MerchantFrame.lua#197
+		-- https://www.townlong-yak.com/framexml/12.1.5/Blizzard_UIPanels_Game/MerchantFrame.lua#267
+		-- In 11.0.0 'FrameXML/MerchantFrame.lua' was moved to 'FrameXML/Blizzard_UIPanels_Game/MerchantFrame.lua'
 		for i = 1, MERCHANT_ITEMS_PER_PAGE do
 			local index = (((MerchantFrame.page - 1) * MERCHANT_ITEMS_PER_PAGE) + i)
 			local itemButton = _G["MerchantItem"..i.."ItemButton"]
