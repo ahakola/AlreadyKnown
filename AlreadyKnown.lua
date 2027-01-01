@@ -74,6 +74,51 @@ local _G = _G
 		--["|cffa335ee|Hitem:22450::::::::53:::::::::|h[Void Crystal]|h|r"] = true -- Debug (Void Crystal)
 	} -- Save known items for later use
 
+	local MAX_UNKNOWN_CACHE = 1000
+	local unknownTable = {} -- Bounded negative cache for unknown items, invalidated when new items/spells are learned
+	local unknownCount = 0
+
+	local function _cacheUnknown(itemLink)
+		if unknownTable[itemLink] then return end
+		if unknownCount >= MAX_UNKNOWN_CACHE then
+			wipe(unknownTable)
+			unknownCount = 0
+		end
+		unknownTable[itemLink] = true
+		unknownCount = unknownCount + 1
+	end
+
+	local function _clearUnknownCache()
+		if unknownCount > 0 then
+			wipe(unknownTable)
+			unknownCount = 0
+		end
+	end
+
+	local nonLearnableClasses = {} -- Item classes that can never be "Already Known" or Cosmetic (toys are checked via PlayerHasToy before this)
+	if Enum and Enum.ItemClass then
+		local skipClasses = {
+			"Container",
+			"Gem",
+			"Reagent",
+			"Projectile",
+			"Tradegoods",
+			"ItemEnhancement",
+			"CurrencyTokenObsolete",
+			"Quiver",
+			"Key",
+			"PermanentObsolete",
+			"WoWToken",
+			"Profession"
+		}
+		for i = 1, #skipClasses do
+			local skipClassId = Enum.ItemClass[skipClasses[i]]
+			if skipClassId then
+				nonLearnableClasses[skipClassId] = true
+			end
+		end
+	end
+
 
 	local questItems = { -- Quest [itemIds] and their matching [questsIds]
 		-- WoD
@@ -158,24 +203,31 @@ local _G = _G
 	local S_ITEM_MIN_LEVEL = "^" .. gsub(ITEM_MIN_LEVEL, "%%d", "(%%d+)")
 	local S_ITEM_CLASSES_ALLOWED = "^" .. gsub(ITEM_CLASSES_ALLOWED, "%%s", "(%%a+)")
 
-	local S_HOUSING_DECOR_OWNED_COUNT_FORMAT = "^" .. gsub(HOUSING_DECOR_OWNED_COUNT_FORMAT, "(|cn[A-Z_]+:)|(|r)", "") -- Line has color coding in it
-	S_HOUSING_DECOR_OWNED_COUNT_FORMAT = S_HOUSING_DECOR_OWNED_COUNT_FORMAT:gsub("%((.+)%)", "%%(%1%%)") -- Escape parentheses
-	S_HOUSING_DECOR_OWNED_COUNT_FORMAT = S_HOUSING_DECOR_OWNED_COUNT_FORMAT:gsub("%%d", "(%%d+)") -- Get them digits
+	local S_HOUSING_DECOR_OWNED_COUNT_FORMAT
+	if HOUSING_DECOR_OWNED_COUNT_FORMAT then
+		S_HOUSING_DECOR_OWNED_COUNT_FORMAT = HOUSING_DECOR_OWNED_COUNT_FORMAT:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") -- Line has color coding in it
+		S_HOUSING_DECOR_OWNED_COUNT_FORMAT = "^" .. S_HOUSING_DECOR_OWNED_COUNT_FORMAT:gsub("([%(%)%.%+%-%*%?%[%]%^])", "%%%1") -- Escape pattern magic characters
+		S_HOUSING_DECOR_OWNED_COUNT_FORMAT = S_HOUSING_DECOR_OWNED_COUNT_FORMAT:gsub("%%%d*%$?d", "(%%d+)") -- Get them digits
+	end
 
 	local function _checkTooltipLine(text, i, tooltipTable, itemId, itemLink)
 		local lines = #tooltipTable
-		local toyLine = tooltipTable[i + 2] and tooltipTable[i + 2].leftText
 
-		if text == ITEM_SPELL_KNOWN or strmatch(text, S_PET_KNOWN) then -- Known item or Pet
-			Debug("%d - Tip %d/%d: %s (%s / %s)", itemId, i, lines, tostring(text), text == ITEM_SPELL_KNOWN and "true" or "false", strmatch(text, S_PET_KNOWN) and "true" or "false")
+		if text == ITEM_SPELL_KNOWN or (S_PET_KNOWN and strfind(text, S_PET_KNOWN, 1, true)) then -- Known item or Pet
+			if db.debug then
+				Debug("%d - Tip %d/%d: %s (%s / %s)", itemId, i, lines, tostring(text), text == ITEM_SPELL_KNOWN and "true" or "false", (S_PET_KNOWN and strfind(text, S_PET_KNOWN, 1, true)) and "true" or "false")
+			end
 
 			if lines - i <= 3 then -- Mounts have Riding skill and Reputation requirements under Already Known -line
 				return true -- Item is known and collected
 			end
 
-		elseif text == TOY and toyLine == ITEM_SPELL_KNOWN then -- Check if items is Toy already known
-			Debug("%d - Toy %d", itemId, i)
-			return true -- Item is known and collected
+		elseif text == TOY then -- Check if items is Toy already known
+			local toyLine = tooltipTable[i + 2] and tooltipTable[i + 2].leftText
+			if toyLine == ITEM_SPELL_KNOWN then
+				Debug("%d - Toy %d", itemId, i)
+				return true -- Item is known and collected
+			end
 
 		elseif text == ITEM_COSMETIC then -- Check if Cosmetic item has already known look (not all of them apparently get the "Already Known"-text added to the tooltip)
 			local knownTransmog = C_TransmogCollection.PlayerHasTransmogByItemInfo(itemLink)
@@ -183,17 +235,23 @@ local _G = _G
 				Debug("%d - Cosmetic %d", itemId, i)
 				return true -- Item is known and collected
 			end
-		elseif strmatch(text, S_HOUSING_DECOR_OWNED_COUNT_FORMAT) then -- Check if item is Decor already known
+
+		elseif S_HOUSING_DECOR_OWNED_COUNT_FORMAT then -- Check if item is Decor already known
 			-- This should never get hit, but leaving it as an fallback option if the primary detection breaks at some point
-			local owned, _, placed, storage = strmatch(text, S_HOUSING_DECOR_OWNED_COUNT_FORMAT)
-			owned = tonumber(owned) or 0
-			if owned > 0 then
-				Debug("%d - Decor %d (%d / %d / %d)", itemId, i, owned, placed, storage)
-				return true -- Item is known and collected
+			local plainText = strfind(text, "|", 1, true) and text:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or text
+			local owned, placed, storage = strmatch(plainText, S_HOUSING_DECOR_OWNED_COUNT_FORMAT)
+			if owned then
+				owned = tonumber(owned) or 0
+				if owned > 0 then
+					Debug("%d - Decor %d (%d / %s / %s)", itemId, i, owned, tostring(placed), tostring(storage))
+					return true -- Item is known and collected
+				end
+				return false
 			end
+		end
 
 		-- Debug
-		elseif isPTR then
+		if isPTR then
 			if strmatch(text, "Priest") then
 				Debug("PTR Debug match:", text)
 				return true
@@ -201,7 +259,8 @@ local _G = _G
 				Debug("PTR Debug match:", text)
 				return true
 			elseif strmatch(text, "Owned: ") then
-				Debug("PTR Debug match:", text, "->", strmatch(text, S_HOUSING_DECOR_OWNED_COUNT_FORMAT))
+				local plainText = strfind(text, "|", 1, true) and text:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or text
+				Debug("PTR Debug match:", text, "->", S_HOUSING_DECOR_OWNED_COUNT_FORMAT and strmatch(plainText, S_HOUSING_DECOR_OWNED_COUNT_FORMAT))
 				return true
 			end
 		end
@@ -212,6 +271,8 @@ local _G = _G
 	local function _checkIfKnown(itemLink)
 		if knownTable[itemLink] then -- Check if we have scanned this item already and it was known then
 			return true
+		elseif unknownTable[itemLink] then
+			return false
 		end
 
 		local itemId, _, _, _, itemIcon, classId, subclassId = C_Item.GetItemInfoInstant(itemLink)
@@ -261,66 +322,117 @@ local _G = _G
 		end
 
 		if itemLink:match("|H(.-):") == "battlepet" then -- Check if item is Caged Battlepet (dummy item 82800)
-			Debug("%d - BattlePet", itemId)
+			Debug("%d - BattlePet", itemId or 0)
 			local _, battlepetId = strsplit(":", itemLink)
 			battlepetId = tonumber(battlepetId)
-			if battlepetId and C_PetJournal.GetNumCollectedInfo(battlepetId) > 0 then
-				Debug("\t--Hit! %s %d", battlepetId, C_PetJournal.GetNumCollectedInfo(battlepetId))
+			local numCollected = battlepetId and C_PetJournal.GetNumCollectedInfo(battlepetId)
+			if numCollected and numCollected > 0 then
+				Debug("\t--Hit! %s %d", battlepetId, numCollected)
 				knownTable[itemLink] = true -- Mark as known for later use
 				return true -- Battlepet is collected
+			elseif numCollected == 0 then
+				_cacheUnknown(itemLink)
 			end
 			return false -- Battlepet is uncollected... or something went wrong
 		end
 
-		if classId == Enum.ItemClass.Miscellaneous then
-			local itemName = C_Item.GetItemInfo(itemId)
-			if itemName then
-				if subclassId == Enum.ItemMiscellaneousSubclass.CompanionPet then -- CompanionPet
-					Debug("%d - CompanionPet", itemId)
-					local itemNameBrackets
-					if itemName:match("%((%a+)%)") then
-						local basicName, bracketInformation = itemName:match("([%a%s]+) %((%a+)%)")
-						basicName = strtrim(basicName)
-						itemNameBrackets = bracketInformation .. " " .. basicName
-						--Debug("itemNameBrackets:", itemName, "->", bracketInformation, "+", basicName, "->", itemNameBrackets)
-					end
+		if itemId and PlayerHasToy and PlayerHasToy(itemId) then -- O(1) Toy check before class pre-filter
+			Debug("%d - Toy", itemId)
+			knownTable[itemLink] = true -- Mark as known for later use
+			return true -- Toy is collected
+		end
 
-					local _, numOwned = C_PetJournal.GetNumPets()
-					for i = 1, numOwned do
-						local _, _, owned, _, _, _, _, speciesName, icon, _, companionID = C_PetJournal.GetPetInfoByIndex(i)
-							if owned then
-								if itemIcon == icon and strmatch(itemName, speciesName) then
+		if (not isPTR) and classId and nonLearnableClasses[classId] then
+			return false
+		end
+
+		if classId == Enum.ItemClass.Miscellaneous then
+			if subclassId == Enum.ItemMiscellaneousSubclass.CompanionPet then -- CompanionPet
+				Debug("%d - CompanionPet", itemId or 0)
+				if itemId and C_PetJournal and C_PetJournal.GetPetInfoByItemID then
+					local speciesName, icon, _, companionID, _, _, _, _, _, _, _, _, speciesID = C_PetJournal.GetPetInfoByItemID(itemId)
+					if speciesID then
+						local numOwned = C_PetJournal.GetNumCollectedInfo(speciesID)
+						if numOwned and numOwned > 0 then
+							Debug("\t--Hit! %s - SId: %d CId: %d TId: %d", tostring(speciesName), speciesID, tonumber(companionID) or 0, tonumber(icon) or 0)
+							knownTable[itemLink] = true -- Mark as known for later use
+							return true -- CompanionPet is collected
+						elseif numOwned == 0 then
+							_cacheUnknown(itemLink)
+							return false -- CompanionPet is uncollected
+						end
+						return false -- PetJournal not ready yet
+					end
+				elseif C_PetJournal then
+					local itemName = C_Item.GetItemInfo(itemId)
+					if itemName then
+						local itemNameBrackets
+						local basicName, bracketInformation = itemName:match("^(.-)%s*%(([^%)]+)%)")
+						if basicName and bracketInformation then
+							basicName = strtrim(basicName)
+							if basicName ~= "" then
+								itemNameBrackets = bracketInformation .. " " .. basicName
+							end
+						end
+
+						local _, numOwned = C_PetJournal.GetNumPets()
+						for i = 1, numOwned or 0 do
+							local _, _, owned, _, _, _, _, speciesName, icon, _, companionID = C_PetJournal.GetPetInfoByIndex(i)
+							if owned and speciesName then
+								if itemIcon == icon and strfind(itemName, speciesName, 1, true) then
 									Debug("\t--Hit! (%d/%d) %s - CId: %d TId: %d", i, numOwned, speciesName, companionID, icon)
 									knownTable[itemLink] = true -- Mark as known for later use
 									return true -- CompanionPet is collected
-								elseif itemNameBrackets and strmatch(itemNameBrackets, speciesName) then -- Close enough match
+								elseif itemNameBrackets and strfind(itemNameBrackets, speciesName, 1, true) then -- Close enough match
 									Debug("\t--Hit (Brackets)! (%d/%d) %s (%s) - CId: %d TId: %d", i, numOwned, speciesName, itemNameBrackets, companionID, icon)
 									knownTable[itemLink] = true -- Mark as known for later use
 									return true -- CompanionPet is collected
 								end
 							end
+						end
+						_cacheUnknown(itemLink)
+						return false -- CompanionPet is uncollected... or something went wrong
 					end
-					return false -- CompanionPet is uncollected... or something went wrong
+				end
 
-				elseif subclassId == Enum.ItemMiscellaneousSubclass.Mount then -- Mount
-					Debug("%d Mount", itemId)
-					local numMounts = C_MountJournal.GetNumMounts()
-					for i = 1, numMounts do
-						local creatureName, _, icon, _, _, _, _, _, _, _, isCollected, mountID = C_MountJournal.GetDisplayedMountInfo(i)
-						if isCollected and (itemIcon == icon and strmatch(itemName, creatureName)) then
-							Debug("\t--Hit! (%d/%d) %s - MId: %d TId: %d", i, numMounts, creatureName, mountID, icon)
+			elseif subclassId == Enum.ItemMiscellaneousSubclass.Mount then -- Mount
+				Debug("%d Mount", itemId or 0)
+				if itemId and C_MountJournal and C_MountJournal.GetMountFromItem and C_MountJournal.GetMountInfoByID then
+					local mountID = C_MountJournal.GetMountFromItem(itemId)
+					if mountID then
+						local creatureName, _, icon, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(mountID)
+						if isCollected then
+							Debug("\t--Hit! %s - MId: %d TId: %d", tostring(creatureName), mountID, tonumber(icon) or 0)
 							knownTable[itemLink] = true -- Mark as known for later use
 							return true -- Mount is collected
+						elseif creatureName ~= nil then
+							_cacheUnknown(itemLink)
+							return false -- Mount is uncollected
 						end
+						return false -- Mount info not ready yet
 					end
-					return false -- Mount is uncollected... or something went wrong
+				elseif C_MountJournal then
+					local itemName = C_Item.GetItemInfo(itemId)
+					if itemName then
+						local numMounts = (C_MountJournal.GetNumDisplayedMounts and C_MountJournal.GetNumDisplayedMounts()) or C_MountJournal.GetNumMounts()
+						for i = 1, numMounts or 0 do
+							local creatureName, _, icon, _, _, _, _, _, _, _, isCollected, mountID = C_MountJournal.GetDisplayedMountInfo(i)
+							if isCollected and creatureName and itemIcon == icon and strfind(itemName, creatureName, 1, true) then
+								Debug("\t--Hit! (%d/%d) %s - MId: %d TId: %d", i, numMounts, creatureName, mountID, icon)
+								knownTable[itemLink] = true -- Mark as known for later use
+								return true -- Mount is collected
+							end
+						end
+						_cacheUnknown(itemLink)
+						return false -- Mount is uncollected... or something went wrong
+					end
 				end
 			end
 
-		elseif classId == Enum.ItemClass.Housing and subclassId == Enum.ItemHousingSubclass.Decor then -- Decor
-			Debug("%d - Housing/Decor", itemId)
+		elseif Enum.ItemClass.Housing and classId == Enum.ItemClass.Housing and subclassId == Enum.ItemHousingSubclass.Decor then -- Decor
+			Debug("%d - Housing/Decor", itemId or 0)
 			-- Reading the Tooltip for HOUSING_DECOR_OWNED_COUNT_FORMAT -line is an option if this fails!
-			local info = C_HousingCatalog.GetCatalogEntryInfoByItem(itemLink, true) -- itemInfo, tryGetOwnedInfo
+			local info = C_HousingCatalog and C_HousingCatalog.GetCatalogEntryInfoByItem(itemLink, true) -- itemInfo, tryGetOwnedInfo
 			if info and info.entryID then
 				local entrySubtype = info.entryID.entrySubtype
 				if entrySubtype == Enum.HousingCatalogEntrySubtype.OwnedUnmodifiedStack or entrySubtype == Enum.HousingCatalogEntrySubtype.OwnedModifiedStack then -- 3 or 2
@@ -328,6 +440,7 @@ local _G = _G
 					knownTable[itemLink] = true -- Mark as known for later use
 					return true
 				end
+				_cacheUnknown(itemLink)
 			end
 			return false -- Decor is uncollected... or something went wrong
 
@@ -352,15 +465,25 @@ local _G = _G
 		end
 
 		local tooltipData = C_TooltipInfo.GetHyperlink(itemLink)
+		if not tooltipData or not tooltipData.lines then
+			return false
+		end
 
-		for i, line in ipairs(tooltipData.lines) do
-			if line.leftText then
-				local lineResult = _checkTooltipLine(line.leftText, i, tooltipData.lines, itemId, itemLink)
+		local lines = tooltipData.lines
+		local numLines = #lines
+		for i = 1, numLines do
+			local line = lines[i]
+			if line and line.leftText then
+				local lineResult = _checkTooltipLine(line.leftText, i, lines, itemId, itemLink)
 				if lineResult == true then
 					knownTable[itemLink] = true -- Mark as known for later use
 					return true
 				end
 			end
+		end
+
+		if numLines > 0 and lines[1] and lines[1].leftText ~= RETRIEVING_ITEM_INFO then
+			_cacheUnknown(itemLink)
 		end
 
 		return false -- Item is not known, uncollected... or something went wrong
@@ -370,42 +493,50 @@ local _G = _G
 --[[----------------------------------------------------------------------------
 	AuctionHouse
 ----------------------------------------------------------------------------]]--
+	local function _updateAHButton(button)
+		--Debug(">", button.rowData.itemKey.itemID, button.cells[2].Text:GetText())
+		if button and button.rowData and button.rowData.itemKey and button.rowData.itemKey.itemID then
+			local itemLink
+			if button.rowData.itemKey.itemID == 82800 and button.rowData.itemKey.battlePetSpeciesID then -- BattlePet
+				itemLink = format("|Hbattlepet:%d::::::|h[Dummy]|h", button.rowData.itemKey.battlePetSpeciesID)
+			else -- Normal item
+				itemLink = format("item:%d", button.rowData.itemKey.itemID)
+			end
+
+			if itemLink and _checkIfKnown(itemLink) then
+				-- Highlight
+				button.SelectedHighlight:Show()
+				button.SelectedHighlight:SetVertexColor(db.r, db.g, db.b)
+				button.SelectedHighlight:SetAlpha(.2)
+				-- Icon
+				button.cells[2].Icon:SetVertexColor(db.r, db.g, db.b)
+				button.cells[2].IconBorder:SetVertexColor(db.r, db.g, db.b)
+				button.cells[2].Icon:SetDesaturated((db.monochrome))
+			else
+				-- Highlight
+				button.SelectedHighlight:SetVertexColor(1, 1, 1)
+				-- Icon
+				button.cells[2].Icon:SetVertexColor(1, 1, 1)
+				button.cells[2].IconBorder:SetVertexColor(1, 1, 1)
+				button.cells[2].Icon:SetDesaturated(false)
+			end
+		end
+	end
+
+	local function _updateAHChildren(...)
+		for i = 1, select("#", ...) do
+			_updateAHButton(select(i, ...))
+		end
+	end
+
 	local function _hookAH(self) -- Most of this found from FrameXML/Blizzard_AuctionHouseUI/Blizzard_AuctionHouseItemList.lua
 		-- self = AuctionHouseFrame.BrowseResultsFrame.ItemList.ScrollBox
 
 		-- Derived from https://www.townlong-yak.com/framexml/10.0.0/Blizzard_AuctionHouseUI/Blizzard_AuctionHouseItemList.lua#322
-		--self.ScrollBox:ForEachFrame(function(button)
-		local children = { self.ScrollTarget:GetChildren() }
-		for i = 1, #children do
-			local button = children[i]
-			--Debug(">", button.rowData.itemKey.itemID, button.cells[2].Text:GetText())
-			if button and button.rowData and button.rowData.itemKey.itemID then
-				local itemLink
-				if button.rowData.itemKey.itemID == 82800 then -- BattlePet
-					itemLink = format("|Hbattlepet:%d::::::|h[Dummy]|h", button.rowData.itemKey.battlePetSpeciesID)
-				else -- Normal item
-					itemLink = format("item:%d", button.rowData.itemKey.itemID)
-				end
-
-				if itemLink and _checkIfKnown(itemLink) then
-					-- Highlight
-					button.SelectedHighlight:Show()
-					button.SelectedHighlight:SetVertexColor(db.r, db.g, db.b)
-					button.SelectedHighlight:SetAlpha(.2)
-					-- Icon
-					button.cells[2].Icon:SetVertexColor(db.r, db.g, db.b)
-					button.cells[2].IconBorder:SetVertexColor(db.r, db.g, db.b)
-					button.cells[2].Icon:SetDesaturated((db.monochrome))
-				else
-					-- Highlight
-					button.SelectedHighlight:SetVertexColor(1, 1, 1)
-					-- Icon
-					button.cells[2].Icon:SetVertexColor(1, 1, 1)
-					button.cells[2].IconBorder:SetVertexColor(1, 1, 1)
-					button.cells[2].Icon:SetDesaturated(false)
-				end
-			end
-		--end)
+		if self.ForEachFrame and (not self.HasView or self:HasView()) then
+			self:ForEachFrame(_updateAHButton)
+		elseif self.ScrollTarget then
+			_updateAHChildren(self.ScrollTarget:GetChildren())
 		end
 	end
 
@@ -492,6 +623,38 @@ local _G = _G
 	end)
 	f:RegisterEvent("ADDON_LOADED")
 	f:RegisterEvent("PLAYER_ENTERING_WORLD")
+
+	local cacheInvalidationEvents = {
+		"NEW_RECIPE_LEARNED",
+		"LEARNED_SPELL_IN_SKILL_LINE",
+		"LEARNED_SPELL_IN_TAB",
+		"SPELLS_CHANGED",
+		"SKILL_LINES_CHANGED",
+		"NEW_MOUNT_ADDED",
+		"NEW_PET_ADDED",
+		"PET_JOURNAL_LIST_UPDATE",
+		"NEW_TOY_ADDED",
+		"TOYS_UPDATED",
+		"TRANSMOG_COLLECTION_UPDATED",
+		"TRANSMOG_COLLECTION_SOURCE_ADDED",
+		"TRANSMOG_COSMETIC_COLLECTION_SOURCE_ADDED",
+		"HEIRLOOMS_UPDATED",
+		"HOUSING_STORAGE_UPDATED",
+		"HOUSING_STORAGE_ENTRY_UPDATED",
+		"NEW_HOUSING_ITEM_ACQUIRED",
+		"QUEST_TURNED_IN"
+	}
+	for i = 1, #cacheInvalidationEvents do
+		local event = cacheInvalidationEvents[i]
+		if C_EventUtils and C_EventUtils.IsEventValid then
+			if C_EventUtils.IsEventValid(event) then
+				f[event] = _clearUnknownCache
+				f:RegisterEvent(event)
+			end
+		elseif pcall(f.RegisterEvent, f, event) then
+			f[event] = _clearUnknownCache
+		end
+	end
 
 	local needHooking = {
 		Blizzard_AuctionHouseUI = true, -- 8.3 => / 1.60.1 =>
@@ -647,9 +810,9 @@ local _G = _G
 				if classId == Enum.ItemClass.Miscellaneous and subclassId == Enum.ItemMiscellaneousSubclass.CompanionPet then
 					line = line .. "\n-----\nCompanionPet:"
 					local numPets, numOwned = C_PetJournal.GetNumPets()
-					for index = 1, numOwned do
+					for index = 1, numOwned or 0 do
 						local petID, speciesID, owned, customName, level, favorite, isRevoked, speciesName, icon, petType, companionID, tooltip, description, isWild, canBattle, isTradeable, isUnique, obtainable = C_PetJournal.GetPetInfoByIndex(index)
-						if owned and (itemTexture == icon and strmatch(itemName, speciesName)) then
+						if owned and itemName and speciesName and (itemTexture == icon and strfind(itemName, speciesName, 1, true)) then
 							line = line .. "\n- Index: " .. index .. " / " .. numOwned .. "\n- Name: " .. speciesName .. "\n- companionID: " .. companionID .. "\n- Icon: " .. icon
 							break
 						end
@@ -657,28 +820,30 @@ local _G = _G
 
 				elseif classId == Enum.ItemClass.Miscellaneous and subclassId == Enum.ItemMiscellaneousSubclass.Mount then
 					line = line .. "\n-----\nMount:"
-					local numMounts = C_MountJournal.GetNumMounts()
-					for index = 1, numMounts do
+					local numMounts = (C_MountJournal.GetNumDisplayedMounts and C_MountJournal.GetNumDisplayedMounts()) or C_MountJournal.GetNumMounts()
+					for index = 1, numMounts or 0 do
 						local creatureName, spellID, icon, isActive, isUsable, sourceType, isFavorite, isFactionSpecific, faction, shouldHideOnChar, isCollected, mountID, isSteadyFlight = C_MountJournal.GetDisplayedMountInfo(index)
-						if isCollected and (itemTexture == icon and strmatch(itemName, creatureName)) then
+						if isCollected and itemName and creatureName and (itemTexture == icon and strfind(itemName, creatureName, 1, true)) then
 							line = line .. "\n- Index: " .. index .. " / " .. numMounts .. "\n- Name: " .. creatureName .. "\n- mountID: " .. mountID .. "\n- Icon: " .. icon
 							break
 						end
 					end
 
-				elseif classId == Enum.ItemClass.Housing and subclassId == Enum.ItemHousingSubclass.Decor then
+				elseif Enum.ItemClass.Housing and classId == Enum.ItemClass.Housing and subclassId == Enum.ItemHousingSubclass.Decor then
 					line = line .. "\n-----\nDecor entryID:"
-					local info = C_HousingCatalog.GetCatalogEntryInfoByItem(itemLink, true) -- itemInfo, tryGetOwnedInfo
-					for entryKey, entryValue in pairs(info.entryID) do
-						if entryKey == "entrySubtype" then
-							for subType, numValue in pairs(Enum.HousingCatalogEntrySubtype) do
-								if entryValue == numValue then
-									line = line .. "\n- " .. entryKey .. ": " .. entryValue .. " (" .. subType .. ")"
-									break
+					local info = C_HousingCatalog and C_HousingCatalog.GetCatalogEntryInfoByItem(itemLink, true) -- itemInfo, tryGetOwnedInfo
+					if info and info.entryID then
+						for entryKey, entryValue in pairs(info.entryID) do
+							if entryKey == "entrySubtype" then
+								for subType, numValue in pairs(Enum.HousingCatalogEntrySubtype) do
+									if entryValue == numValue then
+										line = line .. "\n- " .. entryKey .. ": " .. entryValue .. " (" .. subType .. ")"
+										break
+									end
 								end
+							else
+								line = line .. "\n- " .. entryKey .. ": " .. entryValue
 							end
-						else
-							line = line .. "\n- " .. entryKey .. ": " .. entryValue
 						end
 					end
 				end
@@ -782,7 +947,10 @@ local _G = _G
 		end,
 		["debug"] = function()
 			db.debug = not db.debug
-			if db.debug then wipe(knownTable) end
+			if db.debug then
+				wipe(knownTable)
+				_clearUnknownCache()
+			end
 			return 2
 		end,
 		["exclude"] = function()
