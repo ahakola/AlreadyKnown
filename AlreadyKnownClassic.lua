@@ -641,6 +641,15 @@ local _G = _G
 		end
 	end
 
+	local isAddOnLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+	if isAddOnLoaded then
+		for addOnName in pairs(needHooking) do
+			if needHooking[addOnName] and isAddOnLoaded(addOnName) then
+				f:ADDON_LOADED("ADDON_LOADED", addOnName)
+			end
+		end
+	end
+
 
 --[[----------------------------------------------------------------------------
 	SlashHandler
