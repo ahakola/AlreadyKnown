@@ -236,7 +236,7 @@ local _G = _G
 			end
 
 		-- Debug
-		elseif isPTR then
+		elseif isPTR and db.debug then
 			if strmatch(text, "Priest") then
 				Debug("PTR Debug match:", text)
 				return true
