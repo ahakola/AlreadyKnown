@@ -214,6 +214,10 @@ local _G = _G
 	local scantip = CreateFrame("GameTooltip", "AKScanningTooltip", nil, "GameTooltipTemplate")
 	scantip:SetOwner(UIParent, "ANCHOR_NONE")
 
+	local function _isSecret(v)
+		return issecretvalue and issecretvalue(v) or false
+	end
+
 	local function _checkTooltipLine(text, i, tooltipTable, itemId, itemLink)
 		local lines = tooltipTable
 		local toyLine = _G["AKScanningTooltipTextLeft"..i + 2] and _G["AKScanningTooltipTextLeft"..i + 2]:GetText()
@@ -224,7 +228,7 @@ local _G = _G
 			knownTable[itemLink] = true -- Mark as known for later use
 			return true -- Item is known and collected
 
-		elseif text == TOY and toyLine == ITEM_SPELL_KNOWN then -- Check if items is Toy already known
+		elseif text == TOY and type(toyLine) == "string" and not _isSecret(toyLine) and toyLine == ITEM_SPELL_KNOWN then -- Check if items is Toy already known
 			Debug("%d - Toy %d", itemId, i)
 			return true -- Item is known and collected
 
@@ -435,12 +439,15 @@ local _G = _G
 		--for i = 2, scantip:NumLines() do -- Line 1 is always the name so you can skip it.
 		local lines = scantip:NumLines()
 		for i = 2, lines do -- Line 1 is always the name so you can skip it.
-			local text = _G["AKScanningTooltipTextLeft"..i]:GetText()
+			local line = _G["AKScanningTooltipTextLeft"..i]
+			local text = line and line:GetText()
 
-			local lineResult = _checkTooltipLine(text, i, lines, itemId, itemLink)
-			if lineResult == true then
-				knownTable[itemLink] = true -- Mark as known for later use
-				return true
+			if type(text) == "string" and not _isSecret(text) then
+				local lineResult = _checkTooltipLine(text, i, lines, itemId, itemLink)
+				if lineResult == true then
+					knownTable[itemLink] = true -- Mark as known for later use
+					return true
+				end
 			end
 		end
 
