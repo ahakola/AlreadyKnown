@@ -484,6 +484,46 @@ local _G = _G
 
 
 --[[----------------------------------------------------------------------------
+	Tooltip
+----------------------------------------------------------------------------]]--
+	local function _isSecret(v)
+		return issecretvalue and issecretvalue(v) or false
+	end
+
+	local function _saysKnown(tooltip)
+		local name = tooltip:GetName()
+		if not name then return false end
+		for i = 2, tooltip:NumLines() do
+			local line = _G[name .. "TextLeft" .. i]
+			local text = line and line:GetText()
+			if type(text) == "string" and not _isSecret(text)
+				and (text == ITEM_SPELL_KNOWN or strmatch(text, S_PET_KNOWN)) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function _addKnownLine(tooltip)
+		if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+		local ok, _, itemLink = pcall(tooltip.GetItem, tooltip)
+		if not ok or type(itemLink) ~= "string" or _isSecret(itemLink) then return end
+		local _, _, _, _, _, classId, subclassId = C_Item.GetItemInfoInstant(itemLink)
+		if classId == Enum.ItemClass.Housing and subclassId == Enum.ItemHousingSubclass.Decor then
+			return -- Decor tooltips already display an "Owned:" count
+		end
+		if _saysKnown(tooltip) then return end
+		local okKnown, known = pcall(_checkIfKnown, itemLink)
+		if okKnown and known then
+			local r, g, b = 1, 0.125, 0.125
+			if RED_FONT_COLOR then r, g, b = RED_FONT_COLOR:GetRGB() end
+			tooltip:AddLine(ITEM_SPELL_KNOWN, r, g, b)
+		end
+	end
+	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, _addKnownLine)
+
+
+--[[----------------------------------------------------------------------------
 	Events
 ----------------------------------------------------------------------------]]--
 	local f = CreateFrame("Frame")
