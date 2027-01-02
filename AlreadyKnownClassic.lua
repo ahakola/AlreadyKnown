@@ -600,6 +600,7 @@ local _G = _G
 		return self[event] and self[event](self, event, ...)
 	end)
 	f:RegisterEvent("ADDON_LOADED")
+	f:RegisterEvent("SKILL_LINES_CHANGED")
 
 	local needHooking = {
 		Blizzard_AuctionUI = true, -- => 8.2.5
@@ -639,6 +640,11 @@ local _G = _G
 			Debug("<- UnregisterEvent", event)
 			self:UnregisterEvent(event)
 		end
+	end
+
+	function f:SKILL_LINES_CHANGED(event)
+		Debug("===", event)
+		wipe(knownTable)
 	end
 
 
