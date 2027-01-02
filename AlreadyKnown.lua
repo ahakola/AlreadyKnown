@@ -492,6 +492,7 @@ local _G = _G
 	end)
 	f:RegisterEvent("ADDON_LOADED")
 	f:RegisterEvent("PLAYER_ENTERING_WORLD")
+	f:RegisterEvent("SKILL_LINES_CHANGED")
 
 	local needHooking = {
 		Blizzard_AuctionHouseUI = true, -- 8.3 => / 1.60.1 =>
@@ -526,6 +527,11 @@ local _G = _G
 			-- This should cache Decor stuff, or at least HOUSING_STORAGE_UPDATED event is fired:
 			local searcher = C_HousingCatalog.CreateCatalogSearcher()
 		end
+	end
+
+	function f:SKILL_LINES_CHANGED(event)
+		Debug("===", event)
+		wipe(knownTable)
 	end
 
 
