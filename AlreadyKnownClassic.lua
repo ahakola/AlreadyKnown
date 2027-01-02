@@ -249,6 +249,146 @@ local _G = _G
 		return false
 	end
 
+
+--[[----------------------------------------------------------------------------
+	Warlock demons
+----------------------------------------------------------------------------]]--
+	local function _isSecret(v)
+		return issecretvalue and issecretvalue(v) or false
+	end
+
+	local function _rankOf(subText) -- "Rank 2" / "Rang 2" -> 2; a spell without ranks is rank 1
+		return type(subText) == "string" and tonumber(strmatch(subText, "(%d+)")) or 1
+	end
+
+	local function _spellNameAndRank(spellId)
+		if C_Spell and C_Spell.IsSpellDataCached and not C_Spell.IsSpellDataCached(spellId) then
+			if C_Spell.RequestLoadSpellData then C_Spell.RequestLoadSpellData(spellId) end
+			return nil
+		end
+		local name, subText
+		if C_Spell and C_Spell.GetSpellName then
+			name = C_Spell.GetSpellName(spellId)
+		elseif GetSpellInfo then
+			name = GetSpellInfo(spellId)
+		end
+		if C_Spell and C_Spell.GetSpellSubtext then
+			subText = C_Spell.GetSpellSubtext(spellId)
+		elseif GetSpellSubtext then
+			subText = GetSpellSubtext(spellId)
+		end
+		if type(name) ~= "string" or name == "" then return nil end
+		return name, _rankOf(subText)
+	end
+
+	local function _petSpellbook()
+		local numSpells, petToken
+		if HasPetSpells then
+			numSpells, petToken = HasPetSpells()
+		elseif C_SpellBook and C_SpellBook.HasPetSpells then
+			numSpells, petToken = C_SpellBook.HasPetSpells()
+		end
+		if type(numSpells) ~= "number" or _isSecret(numSpells) then return nil, petToken end
+		local book = {}
+		local petBank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet or 1
+		for i = 1, numSpells do
+			local spellName, spellSubName, spellId
+			if GetSpellBookItemName then
+				spellName, spellSubName, spellId = GetSpellBookItemName(i, BOOKTYPE_PET)
+			elseif C_SpellBook and C_SpellBook.GetSpellBookItemInfo then
+				local info = C_SpellBook.GetSpellBookItemInfo(i, petBank)
+				if info then
+					spellName, spellSubName, spellId = info.name, info.subName, info.spellID
+				end
+			end
+			if type(spellName) == "string" and not _isSecret(spellName) and not _isSecret(spellSubName) then
+				book[#book + 1] = {
+					name = spellName,
+					subText = spellSubName,
+					id = type(spellId) == "number" and not _isSecret(spellId) and spellId or nil
+				}
+			end
+		end
+		return book, petToken
+	end
+
+	local function _isWarlock()
+		return UnitClass and select(2, UnitClass("player")) == "WARLOCK"
+	end
+
+	-- Warlock's own demons by creature ID (Imp, Voidwalker, Felhunter, Succubus, Incubus, Felguard)
+	-- so an enslaved NPC demon's spellbook is ignored and never saved.
+	local OWN_DEMONS = {
+		[416] = true, [1860] = true, [276809] = true,
+		[417] = true, [1863] = true, [185317] = true,
+		[17252] = true, [213450] = true
+	}
+
+	local function _petCreatureId()
+		local guid = UnitGUID and UnitGUID("pet")
+		if type(guid) ~= "string" or _isSecret(guid) then return nil end
+		return tonumber(strmatch(guid, "^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+	end
+
+	local function _ownDemonOut()
+		local npcId = _petCreatureId()
+		if not npcId then return nil end
+		return OWN_DEMONS[npcId] == true
+	end
+
+	local function _petMemory()
+		local guid = UnitGUID and UnitGUID("player")
+		if type(guid) ~= "string" or _isSecret(guid) then return nil end
+		if type(db.petSpells) ~= "table" then db.petSpells = {} end
+		local kept = db.petSpells[guid]
+		if type(kept) ~= "table" or type(kept.ids) ~= "table" or type(kept.ranks) ~= "table" then
+			kept = { ids = {}, ranks = {} }
+			db.petSpells[guid] = kept
+		end
+		return kept
+	end
+
+	local function _readPetSpells()
+		local book, petToken = _petSpellbook()
+		local kept = book and _isWarlock() and _ownDemonOut() == true and _petMemory()
+		if kept then
+			for _, spell in ipairs(book) do
+				if spell.id then
+					kept.ids[spell.id] = true
+					local rank = _rankOf(spell.subText)
+					if not (type(spell.subText) == "string" and strmatch(spell.subText, "%d")) then
+						local _, spellRank = _spellNameAndRank(spell.id)
+						rank = spellRank or rank
+					end
+					if (kept.ranks[spell.name] or 0) < rank then
+						kept.ranks[spell.name] = rank
+					end
+				end
+			end
+		end
+		return book, petToken
+	end
+
+	local function _petKnows(spellId)
+		if not _isWarlock() then return false end
+		local name, rank = _spellNameAndRank(spellId)
+		local book = _ownDemonOut() ~= false and _readPetSpells() or nil
+		for _, spell in ipairs(book or {}) do
+			if spell.id == spellId then
+				return true, spell.name .. "/" .. tostring(spell.subText)
+			elseif name and spell.name == name and _rankOf(spell.subText) >= rank then
+				return true, spell.name .. "/" .. tostring(spell.subText)
+			end
+		end
+		local kept = _petMemory()
+		if kept and kept.ids[spellId] then
+			return true, "kept spell " .. spellId
+		elseif kept and name and (kept.ranks[name] or 0) >= rank then
+			return true, name .. "/kept rank " .. kept.ranks[name]
+		end
+		return false
+	end
+
 	local function _checkIfKnown(itemLink)
 		if knownTable[itemLink] then -- Check if we have scanned this item already and it was known then
 			return true
@@ -299,28 +439,11 @@ local _G = _G
 				end
 
 			elseif (isClassic or isBCClassic or isForever) and spellbookItems[itemId] then -- Check Warlock Grimoires
-				local numPetSpells, petToken = C_SpellBook.HasPetSpells()
-				Debug("%d (%d/%s) - SpellBookItem", itemId, numPetSpells, tostring(petToken))
-				if numPetSpells and petToken == "DEMON" then
-					if isForever then -- Forever
-						for i = 1, numPetSpells do
-							local spellBookItemInfo = C_SpellBook.GetSpellBookItemInfo(i, Enum.SpellBookSpellBank.Pet) -- Enum.SpellBookSpellBank.Pet == 1
-							if spellbookItems[itemId] == spellBookItemInfo.spellID then
-								Debug("\t--Hit! %s/%s/%d", spellBookItemInfo.name, spellBookItemInfo.subName, spellBookItemInfo.spellID)
-								knownTable[itemLink] = true -- Mark as known for later use
-								return true -- This spellbookItem item is already known								
-							end
-						end
-					else -- Classic or BCClassic
-						for i = 1, numPetSpells do
-							local spellName, spellSubName, spellId = GetSpellBookItemName(i, BOOKTYPE_PET)
-							if spellbookItems[itemId] == spellId then
-								Debug("\t--Hit! %s/%s/%d", spellName, spellSubName, spellId)
-								knownTable[itemLink] = true -- Mark as known for later use
-								return true -- This spellbookItem item is already known
-							end
-						end
-					end
+				local known, how = _petKnows(spellbookItems[itemId])
+				if known then
+					Debug("%d (%s/%d) - SpellBookItem", itemId, tostring(how), spellbookItems[itemId])
+					knownTable[itemLink] = true -- Mark as known for later use
+					return true -- This spellbookItem item is already known
 				end
 
 			end
@@ -639,6 +762,19 @@ local _G = _G
 			Debug("<- UnregisterEvent", event)
 			self:UnregisterEvent(event)
 		end
+	end
+
+	if isClassic or isBCClassic or isForever then
+		local function _petChanged(self, event, unit)
+			if event == "UNIT_PET" and unit ~= "player" then return end
+			if _isWarlock() then _readPetSpells() end
+		end
+		f.UNIT_PET = _petChanged
+		f.PET_BAR_UPDATE = _petChanged
+		f.SPELLS_CHANGED = _petChanged
+		f:RegisterEvent("UNIT_PET")
+		f:RegisterEvent("PET_BAR_UPDATE")
+		f:RegisterEvent("SPELLS_CHANGED")
 	end
 
 
