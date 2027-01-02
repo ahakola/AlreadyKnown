@@ -519,6 +519,12 @@ local _G = _G
 		end
 	end
 
+	for addOnName in pairs(needHooking) do
+		if needHooking[addOnName] and C_AddOns.IsAddOnLoaded(addOnName) then
+			f:ADDON_LOADED("ADDON_LOADED", addOnName)
+		end
+	end
+
 	function f:PLAYER_ENTERING_WORLD(event, isInitialLogin, isReloadingUi)
 		if isInitialLogin or isReloadingUi then
 			Debug("===", event, isInitialLogin, isReloadingUi)
